@@ -350,6 +350,7 @@ The code, the tests and the documents use these words for a reduction, each with
 | Contracted edge | An edge between two boundary nodes that stands for the shortest route between them through the chain |
 | Hidden nodes of an edge | The reduced nodes of the route that the edge stands for |
 | Route to the boundary | A route that joins a reduced node to a boundary node of its chain, through reduced nodes only |
+| Beaten edge | An edge between two kept nodes for which a route through a third kept node is shorter. No shortest path takes it |
 | Extra edges | The edges that hiding a node adds to the reduced graph: its missing edges between neighbors minus its own edges |
 | Reduction level, first level, next level | One full pass of marking and building a reduction. A two-level rule builds a first level on the graph, then a next level on the kept nodes of the first level |
 | Cluster (in `"star_cluster"`) | A chain of first-level kept nodes reduced at the next level |
@@ -372,6 +373,8 @@ The code, the tests and the documents use these words for a reduction, each with
    * **Routes to the boundary**: A search visits kept nodes only. So a query that starts or ends at a reduced node must first reach the kept nodes around its chain. A route to the boundary joins a reduced node of the chain to one of its boundary nodes, through reduced nodes only.
 
    Example: the edges 0-4, 4-5 and 5-1 go both ways, with the weights 2, 3 and 4. Nodes 4 and 5 are reduced. They form one chain, and its boundary nodes are 0 and 1. The contracted edge from node 0 to node 1 has the weight 2 + 3 + 4 = 9. Node 4 has two routes to the boundary: one to node 0, of weight 2, and one to node 1, of weight 7.
+
+   With one metric and no negative weight, the kernel then removes each beaten edge from the rows of the kept nodes. The other edges keep every shortest length. `scgraph/cpp/src/graph_reduction.hpp` gives the proof (*BEATEN EDGES*).
 
    The result is a reduction. A reduction is one object that holds these edges in arrays. The graph reads it for its searches. `scgraph/cpp/src/graph_reduction.hpp` explains the arrays and the searches that build them.
 

@@ -111,6 +111,30 @@ def test_a_reduced_graph_returns_the_paths_of_the_graph(us_freeway):
         assert p_orig["path"] == p_red["path"]
 
 
+# No shortest path takes the edge from node 0 to node 2: the route through
+# node 1 has the weight 2, and the edge 5. So both reduced graphs omit it.
+# "pass_through" keeps the five nodes, which have four neighbors each.
+def test_a_reduction_omits_an_edge_that_a_route_through_a_kept_node_beats(
+    graph_class,
+):
+    graph = graph_class(
+        [
+            {1: 1, 2: 5, 3: 1, 4: 1},
+            {0: 1, 2: 1, 3: 1, 4: 1},
+            {0: 5, 1: 1, 3: 1, 4: 1},
+            {0: 1, 1: 1, 2: 1, 4: 1},
+            {0: 1, 1: 1, 2: 1, 3: 1},
+        ]
+    )
+
+    graph.create_reduction(reduction_rule="pass_through")
+
+    assert (graph.reduced_graph[0], graph.reduced_inverse_graph[2]) == (
+        {1: 1, 3: 1, 4: 1},
+        {1: 1, 3: 1, 4: 1},
+    )
+
+
 # The pure-Python reduce() stops the garbage collector while it works.
 # Afterwards the collector must run again if it ran before. It must stay
 # stopped if the caller had stopped it.

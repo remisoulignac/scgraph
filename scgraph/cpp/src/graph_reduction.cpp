@@ -842,6 +842,85 @@ void build_reduction_with_routes_to_the_boundary(const GraphEdgeArrays& edges,
     }
 }
 
+// This function removes the edges with the mark 1 from a reduced graph of one metric, and keeps
+// the order of the other edges. The arrays keep their capacity: a copy into smaller arrays would
+// raise the peak of memory of the build.
+void remove_marked_edges(OwnedReducedGraph& reduced_graph, const std::vector<uint8_t>& edge_is_marked) {
+    std::vector<int32_t>& node_first_edge_ids = reduced_graph.node_first_edge_ids;
+    std::vector<int32_t>& edge_destination_node_ids = reduced_graph.edge_destination_node_ids;
+    std::vector<int32_t>& edge_nearest_hidden_node_ids = reduced_graph.edge_nearest_hidden_node_ids;
+    std::vector<double>& weights = reduced_graph.weights_of_metrics[0];
+    int32_t next_edge_id = 0;
+    for (size_t node_id = 0, row_begin = 0; node_id + 1 < node_first_edge_ids.size(); ++node_id) {
+        const size_t row_end = node_first_edge_ids[node_id + 1];
+        node_first_edge_ids[node_id] = next_edge_id;
+        for (size_t edge_id = row_begin; edge_id < row_end; ++edge_id) {
+            if (!edge_is_marked[edge_id]) {
+                edge_destination_node_ids[next_edge_id] = edge_destination_node_ids[edge_id];
+                edge_nearest_hidden_node_ids[next_edge_id] = edge_nearest_hidden_node_ids[edge_id];
+                weights[next_edge_id++] = weights[edge_id];
+            }
+        }
+        row_begin = row_end;
+    }
+    node_first_edge_ids.back() = next_edge_id;
+    edge_destination_node_ids.resize(next_edge_id);
+    edge_nearest_hidden_node_ids.resize(next_edge_id);
+    weights.resize(next_edge_id);
+}
+
+// This function removes the beaten edges from the two reduced graphs of a reduction of one
+// metric. The header graph_reduction.hpp explains the step (BEATEN EDGES). The marks of a row
+// read the arrays before any removal, so the order of the rows does not change them.
+void remove_beaten_edges(std::span<const uint8_t> node_is_reduced, OwnedArrays& arrays) {
+    OwnedReducedGraph& graph = arrays.reduced_graph;
+    OwnedReducedGraph& inverse_graph = arrays.reduced_inverse_graph;
+    const std::vector<int32_t>& node_first_edge_ids = graph.node_first_edge_ids;
+    const std::vector<int32_t>& edge_destination_node_ids = graph.edge_destination_node_ids;
+    const std::vector<double>& weights = graph.weights_of_metrics[0];
+    std::vector<uint8_t> edge_is_beaten(edge_destination_node_ids.size(), 0);
+    std::vector<uint8_t> inverse_edge_is_beaten(inverse_graph.edge_destination_node_ids.size(), 0);
+    const int32_t* inverse_destination_node_ids = inverse_graph.edge_destination_node_ids.data();
+    // For each node, the edge of the current row that goes to it, or -1
+    std::vector<int32_t> edge_id_of_the_row_to_each_node(node_is_reduced.size(), -1);
+    for (int32_t node_id = 0; node_id < static_cast<int32_t>(node_is_reduced.size()); ++node_id) {
+        if (node_is_reduced[node_id]) {
+            continue;
+        }
+        const int32_t row_begin = node_first_edge_ids[node_id];
+        const int32_t row_end = node_first_edge_ids[node_id + 1];
+        for (int32_t edge_id = row_begin; edge_id < row_end; ++edge_id) {
+            edge_id_of_the_row_to_each_node[edge_destination_node_ids[edge_id]] = edge_id;
+        }
+        for (int32_t first_edge_id = row_begin; first_edge_id < row_end; ++first_edge_id) {
+            const int32_t middle_node_id = edge_destination_node_ids[first_edge_id];
+            for (int32_t second_edge_id = node_first_edge_ids[middle_node_id];
+                 second_edge_id < node_first_edge_ids[middle_node_id + 1]; ++second_edge_id) {
+                const int32_t edge_id = edge_id_of_the_row_to_each_node[edge_destination_node_ids[second_edge_id]];
+                if (edge_id != -1 && weights[first_edge_id] + weights[second_edge_id] < weights[edge_id]) {
+                    edge_is_beaten[edge_id] = 1;
+                }
+            }
+        }
+        // The edge from this node to v is in the row of v in the second reduced graph. This row
+        // is sorted by its kept nodes, so a binary search finds this node in it.
+        for (int32_t edge_id = row_begin; edge_id < row_end; ++edge_id) {
+            const int32_t kept_node_id = edge_destination_node_ids[edge_id];
+            edge_id_of_the_row_to_each_node[kept_node_id] = -1;
+            if (edge_is_beaten[edge_id]) {
+                const int32_t* inverse_row_begin =
+                    inverse_destination_node_ids + inverse_graph.node_first_edge_ids[kept_node_id];
+                const int32_t* inverse_row_end =
+                    inverse_destination_node_ids + inverse_graph.node_first_edge_ids[kept_node_id + 1];
+                inverse_edge_is_beaten[std::lower_bound(inverse_row_begin, inverse_row_end, node_id) -
+                                       inverse_destination_node_ids] = 1;
+            }
+        }
+    }
+    remove_marked_edges(graph, edge_is_beaten);
+    remove_marked_edges(inverse_graph, inverse_edge_is_beaten);
+}
+
 }  // namespace
 
 std::shared_ptr<GraphReduction> build_graph_reduction(const GraphEdgeArrays& edges,
@@ -868,6 +947,11 @@ std::shared_ptr<GraphReduction> build_graph_reduction(const GraphEdgeArrays& edg
     } else {
         build_reduction_with_routes_to_the_boundary(edges, inverse_edges, node_is_reduced,
                                                     free_inverse_edges, *arrays);
+    }
+    // A removal keeps every shortest length only when no weight is negative (BEATEN EDGES)
+    const std::vector<std::vector<double>>& reduced_weights = arrays->reduced_graph.weights_of_metrics;
+    if (reduced_weights.size() == 1 && std::none_of(reduced_weights[0].begin(), reduced_weights[0].end(), is_negative)) {
+        remove_beaten_edges(node_is_reduced, *arrays);
     }
     // The maximum and the median read the finite weights only, as the searches with buckets do
     // on a graph that is not reduced

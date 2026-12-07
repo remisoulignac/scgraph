@@ -461,7 +461,9 @@ NB_MODULE(cpp, m) {
            "The same reduction with other weights as its one metric: the weight of each edge of the reduced graph, "
            "then of the reduced inverse graph. The new reduction reads the arrays of this one in place. A search on "
            "it finds the lengths of the graph when each weight is a sum of the weights of the metrics of this "
-           "reduction, with coefficients above zero")
+           "reduction, with coefficients above zero. A reduction of one metric has no beaten edge of this metric. An "
+           "edge that the metric beats is beaten in the metric times a coefficient above zero too, so this sum gives "
+           "the same lengths, up to rounding in their last digits")
         .def_ro("node_count", &GraphReduction::node_count)
         .def_ro("kept_node_count", &GraphReduction::kept_node_count)
         .def_ro("largest_finite_weights", &GraphReduction::largest_finite_weights)

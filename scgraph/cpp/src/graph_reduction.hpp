@@ -18,7 +18,8 @@
 //   nodes when its weight is not above the other's in any metric.
 //   build_graph_reduction returns, for each node and each kept node, every route that no
 //   other route dominates. Of several routes with the same weights, it returns one. With one
-//   metric, this is one shortest route for each pair of nodes.
+//   metric, this is one shortest route for each pair of nodes. With one metric, it then
+//   removes the edges between kept nodes that no shortest path takes (BEATEN EDGES).
 //   Example, used in every part: five nodes and six one-way edges, with two metrics, hours
 //   and kg. Nodes 0 and 1 are kept. Nodes 2, 3 and 4 are reduced.
 //     edge     hours  kg
@@ -101,7 +102,8 @@
 //   4. Sort the edges of each reduced graph by row with a counting sort, which keeps the
 //      order of the edges of one row. The searches ran in the order of the kept nodes, and
 //      each took its labels in the order of their weights: this is the order of a row.
-//   5. Compute the largest and the median finite weight of each metric.
+//   5. With one metric, remove the beaten edges (BEATEN EDGES).
+//   6. Compute the largest and the median finite weight of each metric.
 //   Example: the search from node 1 for reduced_graph, with (hours, kg).
 //     label taken        result
 //     node 1, (0, 0)     the start; makes node 2 (0.5, 3), node 3 (1, 2), node 4 (2, 2)
@@ -157,8 +159,8 @@
 //
 //   How the data is stored.
 //   - The row of a kept node holds one edge to each kept node that it reaches by an edge of
-//     the graph or through a chain. This edge is the shortest of these routes. The row of a
-//     reduced node is empty.
+//     the graph or through a chain. This edge is the shortest of these routes. The kernel
+//     then removes the beaten edges (BEATEN EDGES). The row of a reduced node is empty.
 //   - reduced_inverse_graph holds the same edges by their destination. In
 //     reduced_inverse_graph, the nearest hidden node of an edge is the last hidden node of
 //     its route.
@@ -192,6 +194,65 @@
 //     then by their weight, then by their nearest hidden node. An edge of the graph has no
 //     hidden node, so it comes first among equal weights. So the edge that stays between
 //     two nodes is always the same.
+//
+// BEATEN EDGES
+//   What it answers. An edge from a kept node u to a kept node v is "beaten" when a kept node
+//   k, the middle node, gives weight(u -> k) + weight(k -> v) < weight(u -> v). No shortest
+//   path takes a beaten edge, but each search reads it. So the kernel removes the beaten
+//   edges from both reduced graphs, in both forms of a reduction. It does so for one metric,
+//   when no weight of reduced_graph is negative. With several metrics, it removes no edge.
+//
+//   How the data is stored. No array is added: the rows of the kept nodes hold fewer edges.
+//   Each row stays sorted by its kept nodes, and each edge keeps its nearest hidden node. The
+//   rows of the reduced nodes do not change. With one metric, no array holds an edge id, so
+//   the ids of the edges can change. The largest and the median finite weight describe the
+//   edges that stay.
+//   Example, used in every part: four kept nodes and five edges between them.
+//     edge     weight
+//     0 -> 1   1
+//     1 -> 2   1
+//     2 -> 3   1
+//     0 -> 2   5
+//     0 -> 3   7
+//   The row of node 0 holds the edges to nodes 1, 2 and 3. After the step, it holds the edge
+//   to node 1 only.
+//
+//   How a run goes.
+//   1. For each kept node u, mark the beaten edges of its row. An array gives, for each node
+//      v, the edge of the row of u that goes to v, or -1. For each edge from u to a middle
+//      node k, and for each edge from k to a node v, the step compares the two weights with
+//      the weight of the edge from u to v.
+//   2. Mark in reduced_inverse_graph the same edges: the row of v holds the edge from u.
+//   3. Remove the marked edges from both reduced graphs.
+//   Example, for the row of node 0. Through node 1: 1 + 1 = 2 < 5, so the edge to node 2 is
+//   beaten. Through node 2: 5 + 1 = 6 < 7, so the edge to node 3 is beaten. The edge from
+//   node 0 to node 2 is beaten too, but step 1 reads the weights before any removal.
+//
+//   Why the result is right.
+//   - No shortest length changes. The two edges through k each weigh less than the beaten
+//     edge: weight(u -> k) <= weight(u -> k) + weight(k -> v) < weight(u -> v), because no
+//     weight is negative. Take the edges in the order of their weights. A route of edges that
+//     stay joins u to k, and k to v, with no more than these weights. So u and v keep a route
+//     of edges that stay, and it is shorter than the beaten edge. Example: the route 0, 1,
+//     2, 3 has the length 3, the shortest length from node 0 to node 3 before and after.
+//   - A query that starts or ends at a reduced node adds a route to the boundary. These
+//     routes are in the rows of the reduced nodes, which do not change.
+//   - The marks do not depend on the order of the rows. Step 1 writes only marks, and it
+//     reads arrays that change only in step 3.
+//   - A tie keeps the edge, because the comparison is strict. Example: with an edge of
+//     weight 2 from node 0 to node 2, 1 + 1 < 2 is false. A search can then return either
+//     route.
+//   - A zero weight needs the strict comparison. With three edges of weight 0 between nodes
+//     0, 1 and 2, 0 + 0 < 0 is false, and every edge stays. With "<=", each edge would remove
+//     another one, and node 0 could lose every route to node 2.
+//   - An edge of infinite weight is closed. A route of two open edges beats it. A route
+//     through a closed edge has an infinite weight, so it beats no edge.
+//   - With one metric, a row holds one edge to each kept node. So the step never sees two
+//     edges between the same two nodes.
+//   - A negative weight breaks the proof. With weight(u -> k) = 4, weight(k -> v) = -3 and
+//     weight(u -> v) = 2, the edge from u to k weighs more than the beaten edge. The removed
+//     edge can then be on a cycle of negative length, which bellman_ford must find. So the
+//     step does not run when a weight of reduced_graph is negative.
 
 // One of the two reduced graphs of a reduction. Each array is read in place.
 struct ReducedGraphArrays {

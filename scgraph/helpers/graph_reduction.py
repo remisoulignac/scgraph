@@ -16,7 +16,7 @@ from bisect import bisect_left
 from heapq import heappop, heappush
 from collections.abc import Iterable, Sequence
 from typing import NamedTuple
-from itertools import accumulate, chain
+from itertools import accumulate, chain, compress
 from math import isfinite
 from operator import add, le
 
@@ -84,7 +84,10 @@ class GraphReduction(NamedTuple):
 
         A search on the new reduction finds the lengths of the graph when the
         weight of each edge is a sum of its weights in the metrics of this
-        reduction, with coefficients above zero.
+        reduction, with coefficients above zero. A reduction of one metric
+        has no beaten edge of this metric. An edge that the metric beats is
+        beaten in the metric times a coefficient above zero too, so this sum
+        gives the same lengths, up to rounding in their last digits.
 
         Args:
             reduced_graph_weights: The weight of each edge of the reduced
@@ -284,6 +287,11 @@ def build_graph_reduction_from_rows(
     reduced_inverse_graph = _build_reduced_graph(
         rows, node_is_reduced, metric_count
     )
+    # A removal keeps every shortest length only when no weight is negative
+    if metric_count == 1 and min(reduced_graph[4][0], default=0.0) >= 0:
+        reduced_graph, reduced_inverse_graph = _remove_beaten_edges(
+            node_is_reduced, reduced_graph, reduced_inverse_graph
+        )
     largest_finite_weights, median_finite_weights = [], []
     for weights in reduced_graph[4]:
         largest_finite_weight, median_finite_weight = (
@@ -392,6 +400,92 @@ def _build_reduced_graph(
             )
             for metric_id in range(metric_count)
         ],
+    )
+
+
+def _remove_beaten_edges(
+    node_is_reduced: bytes, reduced_graph: tuple, reduced_inverse_graph: tuple
+) -> tuple[tuple, tuple]:
+    # Returns the two reduced graphs of a reduction of one metric without
+    # their beaten edges, as `remove_beaten_edges` of the C++ kernel does. Its
+    # header explains the step (BEATEN EDGES).
+    node_first_edge_ids, edge_destination_node_ids, _, _, (weights,) = (
+        reduced_graph
+    )
+    inverse_node_first_edge_ids, inverse_edge_destination_node_ids = (
+        reduced_inverse_graph[:2]
+    )
+    edge_is_beaten = bytearray(len(edge_destination_node_ids))
+    inverse_edge_is_beaten = bytearray(len(inverse_edge_destination_node_ids))
+    for node_id, is_reduced in enumerate(node_is_reduced):
+        if is_reduced:
+            continue
+        row = range(
+            node_first_edge_ids[node_id], node_first_edge_ids[node_id + 1]
+        )
+        # For each node, the edge of the row that goes to it
+        edge_id_of_the_row_to_each_node = {
+            edge_destination_node_ids[edge_id]: edge_id for edge_id in row
+        }
+        for first_edge_id in row:
+            middle_node_id = edge_destination_node_ids[first_edge_id]
+            for second_edge_id in range(
+                node_first_edge_ids[middle_node_id],
+                node_first_edge_ids[middle_node_id + 1],
+            ):
+                edge_id = edge_id_of_the_row_to_each_node.get(
+                    edge_destination_node_ids[second_edge_id], -1
+                )
+                if edge_id != -1 and (
+                    weights[first_edge_id] + weights[second_edge_id]
+                    < weights[edge_id]
+                ):
+                    edge_is_beaten[edge_id] = 1
+        # The edge from this node to v is in the row of v in the second
+        # reduced graph. This row is sorted by its kept nodes.
+        for edge_id in compress(row, edge_is_beaten[row.start : row.stop]):
+            kept_node_id = edge_destination_node_ids[edge_id]
+            inverse_edge_is_beaten[
+                bisect_left(
+                    inverse_edge_destination_node_ids,
+                    node_id,
+                    inverse_node_first_edge_ids[kept_node_id],
+                    inverse_node_first_edge_ids[kept_node_id + 1],
+                )
+            ] = 1
+    return (
+        _remove_marked_edges(reduced_graph, edge_is_beaten),
+        _remove_marked_edges(reduced_inverse_graph, inverse_edge_is_beaten),
+    )
+
+
+def _remove_marked_edges(
+    reduced_graph: tuple, edge_is_marked: bytearray
+) -> tuple:
+    # Returns the arrays of a reduced graph of one metric without the edges
+    # with the mark 1. The other edges keep their order.
+    (
+        node_first_edge_ids,
+        edge_destination_node_ids,
+        edge_nearest_hidden_node_ids,
+        edge_next_expanded_edge_ids,
+        (weights,),
+    ) = reduced_graph
+    # The count of marked edges before each edge id
+    marked_edge_counts = list(accumulate(edge_is_marked, initial=0))
+    edge_stays = [not is_marked for is_marked in edge_is_marked]
+    return (
+        array(
+            "i",
+            [
+                edge_id - marked_edge_counts[edge_id]
+                for edge_id in node_first_edge_ids
+            ],
+        ),
+        array("i", compress(edge_destination_node_ids, edge_stays)),
+        array("i", compress(edge_nearest_hidden_node_ids, edge_stays)),
+        edge_next_expanded_edge_ids,
+        [array("d", compress(weights, edge_stays))],
     )
 
 

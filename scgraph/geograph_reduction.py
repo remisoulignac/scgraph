@@ -381,13 +381,23 @@ class GeoGraphReduction:
                     settings.max_node_count_of_chain,
                 )
             # With the same marks of the first level, the marks of the next
-            # level of `graph_object` fit the new reduction. They are copied
-            # before `reset_cache()` releases the graph of the next level.
+            # level of `graph_object` fit the new reduction when it keeps the
+            # same edges between kept nodes. A reduction of one metric has no
+            # beaten edge, and a reduction of several metrics keeps them
+            # (`scgraph/cpp/src/graph_reduction.hpp`, BEATEN EDGES). The marks
+            # are copied before `reset_cache()` releases the graph of the next
+            # level.
+            previous_reduction = self.graph_object._reduction
             next_level_marks = (
-                None
-                if runs_reduction_rule
-                else self.graph_object._get_next_level_marks()
+                self.graph_object._get_next_level_marks()
+                if not runs_reduction_rule
+                and previous_reduction is not None
+                and (len(previous_reduction.weights_of_metrics) == 1)
+                == (not metric_records)
+                else None
             )
+            # The replaced reduction must be released before the kernel runs
+            del previous_reduction
             self._drop_reduction()
             # `reset_cache()` releases the reduction that `graph_object` reads,
             # so that two reductions are never in memory together. It also

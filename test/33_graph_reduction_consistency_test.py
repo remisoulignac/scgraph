@@ -306,6 +306,31 @@ def _assert_stored_paths_are_valid(graph, g):
             assert_path([a, *(hidden[x] or {}).get(a, []), x], length, a)
 
 
+# The beaten edges: an edge between two kept nodes is beaten when a route
+# through a third kept node is shorter. In these graphs, nodes 0 to 4 are
+# joined both ways, and "star_triangle" and "pass_through" keep them. In the
+# first graph, a route through node 1 beats the edges of weight 5 between
+# nodes 0 and 2. The edge from node 3 to node 4 stays, with the hidden node 5:
+# its weight 2 ties with the route through node 0. In the second graph, every
+# weight is 0. In the third graph, the routes from nodes 0 and 1 to the other
+# nodes tie through the edges of weight 0 between nodes 0 and 1. A tie keeps
+# both edges, or nodes 0 and 1 would lose them all.
+GRAPHS_WITH_BEATEN_EDGES = [
+    [
+        {1: 1, 2: 5, 3: 1, 4: 1},
+        {0: 1, 2: 1, 3: 1, 4: 1},
+        {0: 5, 1: 1, 3: 1, 4: 1},
+        {0: 1, 1: 1, 2: 1, 4: 5, 5: 1},
+        {0: 1, 1: 1, 2: 1, 3: 5, 5: 1},
+        {3: 1, 4: 1},
+    ],
+    [{v: 0 for v in range(5) if v != u} for u in range(5)],
+    [
+        {v: 0 if {u, v} == {0, 1} else 1 for v in range(5) if v != u}
+        for u in range(5)
+    ],
+]
+
 # Raise locally for a longer run: each round adds one graph per structure.
 _RANDOM_ROUNDS = 1
 
@@ -326,6 +351,7 @@ CHECKED_GRAPHS = (
         for seed in range(_RANDOM_ROUNDS)
         for graph in _family_graphs(random.Random(seed))
     ]
+    + GRAPHS_WITH_BEATEN_EDGES
 )
 
 
