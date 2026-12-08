@@ -94,6 +94,16 @@ def test_import_keeps_cache_and_cached_path_matches_dijkstra(tmp_path):
     assert imported_output == dijkstra_output
 
 
+def test_imported_grid_has_the_graph_of_the_exported_grid(tmp_path):
+    grid = GridGraph(x_size=4, y_size=3, blocks=[(1, 1)])
+    export_path = str(tmp_path / "test.gridgraph")
+    grid.export_object(filename=export_path)
+
+    imported = GridGraph.import_object(filename=export_path)
+
+    assert imported.graph == grid.graph
+
+
 def test_export_object_writes_a_file_name_without_a_folder_in_the_current_folder(
     tmp_path, monkeypatch
 ):

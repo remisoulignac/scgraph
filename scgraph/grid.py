@@ -117,12 +117,25 @@ class GridGraph:
         else:
             self.conn_data = conn_data
 
-        self.graph = self._create_graph()
+        graph = self._create_graph()
         self.nodes = [
-            (idx % self.x_size, idx // self.x_size)
-            for idx in range(len(self.graph))
+            (idx % self.x_size, idx // self.x_size) for idx in range(len(graph))
         ]
-        self.graph_object = Graph(self.graph)
+        self.graph_object = Graph(graph)
+        # With the C++ extension, `graph_object` holds arrays: the list `graph`
+        # is built at the first read of the attribute `graph`.
+        self._graph = None
+
+    @property
+    def graph(self) -> list[dict[int, int | float]]:
+        """The graph as a list of adjacency dictionaries, built from `graph_object` at the first read."""
+        if self._graph is None:
+            self._graph = self.graph_object.graph
+        return self._graph
+
+    @graph.setter
+    def graph(self, graph: list[dict[int, int | float]] | None) -> None:
+        self._graph = graph
 
     def get_idx(self, x: int, y: int) -> int:
         """
@@ -168,7 +181,7 @@ class GridGraph:
             - Type: int
             - What: The y coordinate of the cell
         """
-        if not (idx >= 0 and idx < len(self.graph)):
+        if not (idx >= 0 and idx < len(self.nodes)):
             raise ValueError("idx is out of bounds")
         return idx % self.x_size, idx // self.x_size
 
@@ -398,7 +411,7 @@ class GridGraph:
                 node_id = self.get_idx(node_x, node_y)
             except ValueError:
                 continue
-            if self.graph[node_id] == {}:
+            if self.graph_object.get(node_id) == {}:
                 continue
             distance = ((node_x - x) ** 2 + (node_y - y) ** 2) ** 0.5
             if distance < closest_distance:
@@ -561,11 +574,11 @@ class GridGraph:
             self._get_closest_node_with_connections(**destination_node)
         )
 
-        if self.graph[origin_id] == {}:
+        if self.graph_object.get(origin_id) == {}:
             raise ValueError(
                 "Origin node is not connected to any other nodes. This is likely caused by the origin node not being possible given a blocked cell or nearby blocked cell"
             )
-        if self.graph[destination_id] == {}:
+        if self.graph_object.get(destination_id) == {}:
             raise ValueError(
                 "Destination node is not connected to any other nodes. This is likely caused by the destination node not being possible given a blocked cell or nearby blocked cell"
             )
@@ -673,7 +686,7 @@ class GridGraph:
         )
         export_data = {
             "graph_attributes": {
-                "graph": self.graph,
+                "graph": self.graph_object.graph,
                 "nodes": self.nodes,
                 "x_size": self.x_size,
                 "y_size": self.y_size,
@@ -727,7 +740,7 @@ class GridGraph:
                     ],
                 },
             }
-            for origin_id, destinations in enumerate(self.graph)
+            for origin_id, destinations in enumerate(self.graph_object.graph)
             for destination_id, distance in destinations.items()
         ]
         with open(filename, "w") as f:
@@ -778,5 +791,6 @@ class GridGraph:
             grid_graph.__setattr__(key, value)
 
         grid_graph.graph_object = Graph(grid_graph.graph)
+        grid_graph.graph = None
         grid_graph.graph_object.set_cache(import_data["graph_cache"])
         return grid_graph

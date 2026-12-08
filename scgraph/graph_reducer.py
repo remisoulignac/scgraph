@@ -269,7 +269,9 @@ def algorithm(
             ensure_reduction = getattr(self, "_ensure_reduction", None)
             if ensure_reduction is not None:
                 ensure_reduction()
-            if getattr(self, "reduced_graph", None) is None:
+            # `_reduction` is read in place: a read of `reduced_graph` copies
+            # the whole graph in the C++ build.
+            if getattr(self, "_reduction", None) is None:
                 return fn(self, *args, **kwargs)
             return GraphReducer.run_with_reduced(
                 self,
@@ -944,7 +946,8 @@ class GraphReducer:
         # The steps below read `is_reduced` at each origin and destination node.
         # The search checks its arguments only later, so this method checks
         # them first. A user algorithm may take no origin or no destination.
-        is_reduced = self.is_reduced
+        # The marks are read in place: `is_reduced` copies them in C++.
+        is_reduced = self._reduction.node_is_reduced
         if origin_id is not None:
             check_node_input(origin_id, len(is_reduced), "Origin")
         if destination_id is not None:
@@ -996,7 +999,7 @@ class GraphReducer:
             and any(is_reduced[oid] for oid in origin_dict)
         ):
             effective_origin_dict, origin_map = _replace_reduced_nodes(
-                origin_dict, is_reduced, self.reduced_graph
+                origin_dict, is_reduced, self.search_graph
             )
             args = list(args)
             if "origin_id" in kwargs or not args:
@@ -1039,7 +1042,7 @@ class GraphReducer:
 
         # 3. Reduced destination(s), replaced by their boundary entry nodes
         effective_dest_dict, destination_map = _replace_reduced_nodes(
-            dest_dict, is_reduced, self.reduced_inverse_graph
+            dest_dict, is_reduced, self.search_inverse_graph
         )
 
         call_kwargs = dict(kwargs)
