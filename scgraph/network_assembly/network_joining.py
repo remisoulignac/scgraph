@@ -178,7 +178,6 @@ class LandConnectorSearch:
         edge_destination_node_ids: array | memoryview,
         edge_travel_profile_access: array | memoryview | None = None,
         travel_profile_count: int = 0,
-        first_border_node_id: int | None = None,
     ) -> None:
         """
         Args:
@@ -190,11 +189,6 @@ class LandConnectorSearch:
                 None for a network without travel profiles.
             travel_profile_count: The count of the travel profiles of
                 `edge_travel_profile_access`, or 0 without this array.
-            first_border_node_id: The first of the border nodes, which are the last
-                nodes of the network of a region
-                (`scgraph.sources.osm.region_cut`). The component of the border
-                nodes goes on in the other regions, so the search counts it as the
-                largest one. None is for a whole network.
         """
         # For each travel profile, the count of the nodes of the component of each
         # node. A network without travel profiles has one such array.
@@ -206,15 +200,12 @@ class LandConnectorSearch:
                     flag_edges_open_to(
                         travel_profile_id, edge_travel_profile_access
                     ),
-                ),
-                first_border_node_id,
+                )
             )
             for travel_profile_id in range(travel_profile_count)
         ] or [
             _count_nodes_of_component_of_each_node(
-                node_first_edge_ids,
-                edge_destination_node_ids,
-                first_border_node_id,
+                node_first_edge_ids, edge_destination_node_ids
             )
         ]
         points = memoryview(node_points)
@@ -265,31 +256,14 @@ class LandConnectorSearch:
 
 
 def _count_nodes_of_component_of_each_node(
-    node_first_edge_ids, edge_destination_node_ids, first_border_node_id=None
+    node_first_edge_ids, edge_destination_node_ids
 ):
     """The count of the nodes of the strongly connected component of each node, or 0 for
     a node that no edge leaves, such as a node of a road closed to a travel profile.
-
-    The other regions join the border nodes. So the function counts them as one node, and
-    the component of this node counts every node of the network. Example: a one-way road
-    enters the region at the border node 8, passes the node 3 and leaves at the border node
-    9. The nodes 8 and 9 are one node, so the node 3 is in its component.
     """
-    first_edge_ids, ends = node_first_edge_ids, edge_destination_node_ids
-    border_node_count = 0
-    if first_border_node_id is not None:
-        border_node_count = len(first_edge_ids) - 1 - first_border_node_id
-    if border_node_count:
-        # The border nodes are the last nodes, so their edges follow each other
-        first_edge_ids = array("i", first_edge_ids[: first_border_node_id + 1])
-        first_edge_ids.append(len(ends))
-        ends = array("i", map(min, ends, repeat(first_border_node_id)))
     labels, node_counts = find_strongly_connected_components(
-        first_edge_ids, ends
+        node_first_edge_ids, edge_destination_node_ids
     )
-    if border_node_count:
-        node_counts[labels[-1]] = len(node_first_edge_ids)
-        labels = [*labels, *repeat(labels[-1], border_node_count - 1)]
     has_leaving_edge = map(
         lt, node_first_edge_ids, islice(node_first_edge_ids, 1, None)
     )

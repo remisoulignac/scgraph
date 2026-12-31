@@ -27,12 +27,16 @@ WHAT DIFFERS FROM ONE BUILD
 - `min_node_count_of_component` counts the nodes of the merged network. One build counts the
   nodes before the contraction of the chains.
 - The sea lanes keep each of their nodes.
+- A hub near a border can join another road or another railway than in one build. A region
+  chooses the connectors with the components of its own roads, and the merge keeps the shortest
+  one of each travel profile.
+- A dead end whose only road crosses a border can disappear with this road: the contraction
+  removes a chain that comes back to its own start.
 - A border node on the ground is one more sample of the elevations, so the climb of a road that
   crosses a border can change by a few metres.
 """
 
 import os
-import shutil
 import tempfile
 from array import array
 from collections import defaultdict
@@ -48,10 +52,6 @@ from scgraph.pipelines import osm_region_multimodal
 from scgraph.pipelines.network_builder import write_network
 from scgraph.pipelines.steps import step1_hub_tables, step2_hub_connectors
 from scgraph.sources.osm.region_cut import RegionCut, read_region_polygon
-
-# The disk that a merge uses, as a multiple of the size of the region files: the arrays of the
-# regions, those of the merged network, and the merged file. Two merges used 3.0 and 3.1.
-_DISK_FOR_EACH_BYTE_OF_REGION_FILES = 3.3
 
 
 def build_region_file(
@@ -107,7 +107,8 @@ def merge_region_files(
     Args:
         region_files: The path of each region file.
         files: The path of each source of `osm_region_multimodal.SOURCE_TABLE`, without `osm`.
-        filename: The path of the merged file. The merge also needs space in its folder.
+        filename: The path of the merged file. The merge also needs, in
+            its folder, about three times the space of the region files.
         metadata: The metadata of the merged network (`scgraph.pipelines.build_metadata`).
         min_node_count_of_component: The smallest number of nodes of a kept component. None
             keeps only the largest component.
@@ -118,7 +119,6 @@ def merge_region_files(
     Raises:
         ValueError: The region files do not have the same tables, or they are not the files of
             all the regions of one merge.
-        OSError: The disk has too little space for the merge.
     """
     # 1. The regions, in one order
     regions = [network_file.read(path, mapped=True) for path in region_files]
@@ -127,14 +127,6 @@ def merge_region_files(
     header = headers[0]
     _check_regions_of_one_merge(headers)
     folder = os.path.dirname(os.path.abspath(filename))
-    size_of_regions = sum(map(os.path.getsize, region_files))
-    needed_bytes = _DISK_FOR_EACH_BYTE_OF_REGION_FILES * size_of_regions
-    free_bytes = shutil.disk_usage(folder).free
-    if free_bytes < needed_bytes:
-        raise OSError(
-            f"The merge needs about {needed_bytes / 1e9:.1f} GB in {folder}, which has "
-            f"{free_bytes / 1e9:.1f} GB: free some space, or write to another folder"
-        )
     for network, own_header in regions:
         network["node_mode_ids"] = build_node_mode_ids(own_header["node_modes"])
     # 2. The sea lanes, the hubs that a region joins to its roads, and the flights

@@ -19,9 +19,9 @@ THE RULE OF THE CUT
    two polygons may overlap. A node that no polygon contains, such as a node of a ferry in the
    middle of the sea, is in the region of the node before it on the way. The nodes at the start
    of a way take the region of the first node that a polygon contains.
-2. Where two consecutive nodes of a way are in two regions, the way is cut in the middle of
-   the line between them. The cut adds a "border node" there. The parts of the way on both
-   sides end at this node.
+2. Where two consecutive nodes of a way are in two regions, the way is cut at a point of the
+   great circle between them. So the two parts have the length of the whole. The cut adds a
+   "border node" there. The parts of the way on both sides end at this node.
 3. The id of a border node is made of the id of its way and of the place of the cut on the
    way (`FIRST_BORDER_NODE_ID`). So the two regions give it the same id, and the merge finds
    it in both files.
@@ -43,6 +43,7 @@ and the merged network does not join these two ways there. The polygons of neigh
 leave few such places between them.
 """
 
+import math
 import os
 from collections.abc import Iterable, Iterator, Sequence
 
@@ -170,8 +171,14 @@ class RegionCut:
 
 
 def _find_middle(point, other_point):
+    """Return the point of the great circle between two points at their mean longitude. The
+    mean of the latitudes is beside the great circle, and would make the line longer: by 0.5 m
+    for 64 km between two nodes of a ferry (Frederikshavn to Goteborg), and by 21 m for 288 km
+    (Copenhagen to Oslo)."""
+    (y1, x1), (y2, x2) = (map(math.radians, p) for p in (point, other_point))
+    y = math.atan((math.tan(y1) + math.tan(y2)) / 2 / math.cos((x2 - x1) / 2))
     # Rounded as a network file stores a point, so that both regions store the same one
     return [
-        round((a + b) / 2 * UNITS_PER_DEGREE) / UNITS_PER_DEGREE
-        for a, b in zip(point, other_point)
+        round(math.degrees(x) * UNITS_PER_DEGREE) / UNITS_PER_DEGREE
+        for x in (y, (x1 + x2) / 2)
     ]

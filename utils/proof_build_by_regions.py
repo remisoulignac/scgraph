@@ -198,10 +198,8 @@ class Meter:
                     step["runs"] = len(result[0])
                 if name == "_list_connecting_nodes":
                     step["connecting_nodes"] = len(args[0].connecting_nodes)
-                if name == "_find_components":
-                    step["nodes_of_small_graph"] = len(
-                        args[0].components[-1][0]
-                    )
+                if name == "_keep_components":
+                    step["nodes_of_large_graph"] = args[0].first_global_ids[-1]
             return result
 
         setattr(owner, name, measured)
@@ -315,7 +313,7 @@ def build_one(meter, folder, regions):
 
 STEPS_WITH_CONNECTING_NODES = (
     "_build_connecting_graph",
-    "_write_connecting_part",
+
 )
 # Inside `_join_sea_lanes_at_hubs`: the steps that do not grow with the nodes
 STEPS_OF_SEA = (
@@ -323,16 +321,7 @@ STEPS_OF_SEA = (
     (region_files.osm_region_multimodal, "build_land_mask"),
     (region_files.step2_hub_connectors, "join_networks_at_hubs"),
 )
-STEPS_OF_MERGE = (
-    "_list_connecting_nodes",
-    "_build_connecting_graph",
-    "_choose_connectors",
-    "_find_components",
-    "_write_part_of_region",
-    "_write_connecting_part",
-    "_find_runs",
-    "_join_parts",
-)
+STEPS_OF_MERGE = ("_list_connecting_nodes", "_choose_connectors", "_build_connecting_graph", "_keep_components", "_write_part", "_find_runs", "_join_parts")
 
 
 def count_effects():
@@ -416,7 +405,6 @@ def merge(meter, folder, regions):
             f"EFFECT dead ends behind a border node of {path.stem}:",
             count_dead_ends_behind_border_nodes(arrays),
         )
-    count_effects()
     counts = {
         "nodes": sum(node_counts),
         "largest_region": max(node_counts),
@@ -468,32 +456,14 @@ def print_world_estimate(steps, whole, region_bytes):
     for step in steps:
         own_seconds[step["step"]] += step["seconds"]
     profiles = len(TRAVEL_PROFILES)
-    components = [s for s in steps if s["step"] == "_find_components"]
-    own_seconds["_choose_connectors"] -= sum(
-        s["seconds"] for s in components[:profiles]
-    )
     own_seconds["_join_parts"] -= own_seconds["_find_runs"]
     for _, name in STEPS_OF_SEA:
         own_seconds["_join_sea_lanes_at_hubs"] -= own_seconds[name]
     own_seconds["other steps"] = whole["seconds"] - sum(own_seconds.values())
-    # The memory of the components grows with the nodes of the small graph. A part of them are the
-    # connecting nodes. The others are the components of each region: most have one node, on a
-    # way that is closed to the travel profile
-    small_nodes = max(s["nodes_of_small_graph"] for s in components)
-    small_ratio = (
-        (small_nodes - connecting_nodes) * node_ratio
-        + connecting_nodes * connecting_ratio
-    ) / small_nodes
-    memory_ratios = {
-        "_list_connecting_nodes": connecting_ratio,
-        "_choose_connectors": small_ratio,
-        "_find_components": small_ratio,
-        "_write_part_of_region": region_ratio,
-    }
-    say(
-        f"WORLD ratios: nodes {node_ratio:.0f}, connecting nodes {connecting_ratio:.0f}, "
-        f"largest region {region_ratio:.0f}, small graph {small_ratio:.0f} ({small_nodes} nodes here)"
-    )
+    large_nodes = next(s["nodes_of_large_graph"] for s in steps if "nodes_of_large_graph" in s)
+    large_ratio = (WORLD_NODES + connecting_nodes + 3 * WORLD_BORDER_NODES) / large_nodes
+    memory_ratios = {"_list_connecting_nodes": connecting_ratio, "_keep_components": large_ratio, "_write_part": region_ratio, "_find_runs": large_ratio}
+    say("large graph ratio", round(large_ratio), "nodes", large_nodes)
     hours, memory_gb, kept_mib = 0, 0, whole["before_mib"]
     for name in [
         "_join_sea_lanes_at_hubs",
@@ -505,10 +475,6 @@ def print_world_estimate(steps, whole, region_bytes):
         if name in STEPS_WITH_CONNECTING_NODES:
             ratio = connecting_ratio
         calls = [s for s in steps if s["step"] == name]
-        if (
-            name == "_find_components"
-        ):  # the first calls are inside the choice of the connectors
-            calls = calls[profiles:]
         work_ratio = kept_ratio = memory_ratios.get(name, ratio)
         work_mib = max(
             (s["peak_mib"] - s["before_mib"] for s in calls), default=0

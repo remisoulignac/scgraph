@@ -41,6 +41,7 @@ import math
 from array import array
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import repeat
 from typing import TYPE_CHECKING, NamedTuple
 
 from scgraph.geometry.coordinates import decode_coordinate, encode_coordinates
@@ -346,38 +347,33 @@ def _build_land_connector(
     """`connect(hub)` -> [(node of `layer`, km, shape, travel profile access)], by the
     rule of the module docstring for road and rail."""
     edge_travel_profile_access = layer.network.get("edge_travel_profile_access")
-    # The ids of a layer are sorted, and those of the border nodes are the largest
+    first_edge_ids = layer.node_first_edge_ids
+    ends = layer.edge_destination_node_ids
+    # The border nodes of a region are its last nodes (`scgraph.sources.osm.region_cut`). The
+    # other regions join them, so the search takes them as one node, the first of them.
     first_border_node_id = bisect_left(layer.ids, FIRST_BORDER_NODE_ID)
-    # The network of a region offers two connectors: to its largest component, and to the
-    # component of its border nodes. The merge of the regions chooses.
-    searches = [
-        LandConnectorSearch(
-            layer.network["node_points"],
-            layer.node_first_edge_ids,
-            layer.edge_destination_node_ids,
-            edge_travel_profile_access,
-            0 if edge_travel_profile_access is None else travel_profile_count,
-            first_border_node_id=node_id,
-        )
-        for node_id in (None, first_border_node_id)
-        if node_id != len(layer)
-    ]
+    if first_border_node_id < len(layer):
+        first_edge_ids = array("i", first_edge_ids[: first_border_node_id + 1])
+        first_edge_ids.append(len(ends))
+        ends = array("i", map(min, ends, repeat(first_border_node_id)))
+    search = LandConnectorSearch(
+        layer.network["node_points"][: 2 * len(first_edge_ids) - 2],
+        first_edge_ids,
+        ends,
+        edge_travel_profile_access,
+        0 if edge_travel_profile_access is None else travel_profile_count,
+    )
 
     def connect(hub):
         water_km = ROADSTEAD_WATER_KM if hub.open_roadstead else WATER_KM
-        found = {}
-        for search in searches:
-            nodes = search.find_nodes(
-                hub.point,
-                max_km,
-                # A border node is no place of the source
-                lambda u, km: u < first_border_node_id
-                and _measure_water_km(land_mask, hub.point, layer.point(u), km)
-                < water_km,
-            )
-            for u, (km, access) in nodes.items():
-                _, other_access = found.get(u, (km, 0))
-                found[u] = km, access | other_access
+        found = search.find_nodes(
+            hub.point,
+            max_km,
+            # A border node is no place of the source
+            lambda u, km: u != first_border_node_id
+            and _measure_water_km(land_mask, hub.point, layer.point(u), km)
+            < water_km,
+        )
         return [
             (u, CIRCUITY * km, [], access) for u, (km, access) in found.items()
         ]

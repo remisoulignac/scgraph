@@ -31,14 +31,11 @@ _NODES = {
     11: (2, -1), 12: (3, 1), 13: (4, -1), 14: (5, 1), 15: (3, 3),
     # A bridge along the border
     21: (-3, -0.5), 22: (-5, 0.5), 23: (-7, -0.5),
-    # A street in the east where no car may turn right from the west. A car goes on, and
-    # must not turn back at a border
+    # A street in the east where no car may turn left from the east. A car goes on, and must
+    # not turn back at the border
     31: (-9, 7), 32: (-9, 20),
-    # A road from the west to a dead end in the east
-    33: (1, 5),
-    # A railway with two branches in the west. A longer one in the east joins nothing
+    # A railway with two branches in the west
     41: (12, -15), 42: (12, -2), 43: (12, 15), 44: (15, -20), 45: (12, -20),
-    46: (14, 10), 47: (15, 12), 48: (15, 8),
     # The roads of the island
     51: (0, 120), 52: (9, 120), 53: (9, 130),
     # A ferry from the west to the east, and one from the west to the island
@@ -48,27 +45,25 @@ _NODES = {
 _CYCLEWAY = {"highway": "cycleway", "foot": "yes"}
 _FERRY = {"route": "ferry", "motor_vehicle": "yes"}
 _WAYS = [
-    ([6, 1, 2, 3, 4, 5], {"highway": "primary"}),
+    ([5, 4, 3], {"highway": "primary"}),
+    ([3, 2, 1, 6], {"highway": "primary"}),
     ([3, 31], {"highway": "residential"}),
     ([6, 5], {"highway": "motorway", "bridge": "yes"}),
     ([2, 11, 12, 13, 14, 3], {"highway": "residential"}),
     ([12, 15], _CYCLEWAY),
     ([2, 21, 22, 23, 31], {**_CYCLEWAY, "bridge": "yes"}),
     ([31, 32, 4], _CYCLEWAY),
-    ([2, 33], {"highway": "primary"}),
     ([41, 42, 43], {"railway": "rail"}),
     ([44, 41], {"railway": "rail"}),
     ([45, 41], {"railway": "rail"}),
-    ([46, 47], {"railway": "rail"}),
-    ([46, 48], {"railway": "rail"}),
     ([51, 52, 53, 51], {"highway": "primary"}),
     ([61, 62, 63], _FERRY),
     ([71, 72, 73], _FERRY),
 ]
-_NO_RIGHT_TURN = """<relation id="1" version="1">
+_NO_LEFT_TURN = """<relation id="1" version="1">
 <member type="way" ref="1" role="from"/><member type="node" ref="3" role="via"/>
-<member type="way" ref="2" role="to"/>
-<tag k="type" v="restriction"/><tag k="restriction" v="no_right_turn"/></relation>"""
+<member type="way" ref="3" role="to"/>
+<tag k="type" v="restriction"/><tag k="restriction" v="no_left_turn"/></relation>"""
 # The west and the east limit of the longitudes of each region
 _REGIONS = {"west": (-1, 0), "east": (0, 0.1), "island": (0.1, 1)}
 _CLASSES = "motorway primary residential cycleway ferry".split()
@@ -85,7 +80,7 @@ def _write_osm():
         lines += [f'<nd ref="{node_id}"/>' for node_id in node_ids]
         lines += [f'<tag k="{k}" v="{v}"/>' for k, v in tags.items()]
         lines.append("</way>")
-    return "\n".join([*lines, _NO_RIGHT_TURN, "</osm>"])
+    return "\n".join([*lines, _NO_LEFT_TURN, "</osm>"])
 
 
 def _list_corners(west, east):
@@ -107,8 +102,9 @@ def folder(tmp_path_factory):
         "lakes": '{"features": []}',
         "rivers": '{"features": []}',
         "ports": "id,latitude,longitude,harbor_type,rail\n1,0,0.029,,1\n2,0,0.112,,0",
-        # The closest road of the airport 100 is beyond the border of its region
-        "airports": "id,latitude,longitude\n100,0.0025,-0.0005\n101,0.01,0.125",
+        # The closest road of the airport 100 is beyond the border of its region. The airport
+        # 102 has no flight
+        "airports": "id,latitude,longitude\n100,0.0025,-0.0005\n101,0.01,0.125\n102,0.001,0.02",
         "flights": "airport_a,airport_b\n100,101",
         "rail_terminals": "id,latitude,longitude\n200,0.011,0.0005",
     }
@@ -184,9 +180,7 @@ def networks(folder, region_files):
 def _find_weights_of_routes(network, travel_profile, metric):
     """Return the weight of the route between each two places of the map."""
     weights = {}
-    for ends in itertools.permutations(
-        [1, 2, 3, 4, 5, 6, 12, 31, 33, 51, 53], 2
-    ):
+    for ends in itertools.permutations([1, 2, 3, 4, 5, 6, 12, 31, 51, 53], 2):
         points = [
             {"latitude": _NODES[i][0] / 1000, "longitude": _NODES[i][1] / 1000}
             for i in ends
@@ -225,12 +219,13 @@ def test_a_merged_network_has_the_routes_of_one_build(
     assert merged == pytest.approx(one_build, abs=tolerance)
 
 
-def test_a_terminal_joins_the_railway_that_it_joins_in_one_build(networks):
+def test_each_hub_has_the_connectors_of_one_build(networks):
     one_build, merged = (
         {
             (ids[edge["origin_id"]], ids[edge["destination_id"]])
             for ids in [network.external_node_ids]
-            for edge in network.get_edges(edge_class="rail_connector")
+            for edge_class in ("road_connector", "rail_connector")
+            for edge in network.get_edges(edge_class=edge_class)
         }
         for network in networks
     )
