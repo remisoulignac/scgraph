@@ -1,0 +1,320 @@
+name: Proof of world_streets
+
+# A proof of the build of `world_streets` by regions, not a network release. It uses the
+# commands of the release, first on the boxes of Europe, then on the world. It measures the time,
+# the memory and the disk of each job, checks routes by road, and compares the hubs of two
+# windows with one build. `utils/proof_world_streets.py` has the parts that no release needs.
+#
+# A push on the branch below starts it. For the world, a commit changes `REGIONS` to every box and
+# `BBOX` to the whole globe. The copy of the ways of the planet is kept for 7 days, and a later
+# run on this branch uses it again.
+on:
+  push:
+    branches:
+      - "proof/world-streets"
+
+permissions:
+  contents: write # for the draft that holds the ways when the artifact is refused
+  actions: read # for the ways of an earlier run
+
+concurrency:
+  group: proof-world-streets
+  cancel-in-progress: true
+
+env:
+  REGIONS: "11,12,13,14,15,17,18,19,20,21,22"
+  BBOX: "35.75 -34.75 90 34.5"
+  WAYS: proof-streets-ways # the tag of the draft
+  SCGRAPH_REQUIRE_CPP: "1"
+  PYTHONUNBUFFERED: "1"
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  ways:
+    name: Copy the ways out of the planet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    outputs:
+      regions: ${{ steps.regions.outputs.regions }}
+      run_id: ${{ steps.earlier.outputs.run_id || github.run_id }}
+      is_draft: ${{ steps.upload.outcome == 'failure' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: List the regions
+        id: regions
+        run: echo "regions=[\"${REGIONS//,/\",\"}\"]" >> "$GITHUB_OUTPUT"
+      # Only a run on this branch of this repository counts: a fork can use the same name
+      - name: Find the ways of an earlier run
+        id: earlier
+        run: |
+          run_id=$(gh api "repos/$GH_REPO/actions/artifacts?name=streets-ways" -q \
+            "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == \"$GITHUB_REF_NAME\")
+              | select(.workflow_run.head_repository_id == .workflow_run.repository_id)]
+             | sort_by(.created_at) | last | .workflow_run.id // \"\"")
+          echo "ways of an earlier run: ${run_id:-none}"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@v6
+        if: steps.earlier.outputs.run_id == ''
+        with:
+          python-version: "3.12"
+      - name: Read the planet from the us-west-2 mirror
+        if: steps.earlier.outputs.run_id == ''
+        run: |
+          sed -i 's/osm-planet-eu-central-1\.s3\.dualstack\.eu-central-1/osm-planet-us-west-2.s3.dualstack.us-west-2/' \
+            scgraph/pipelines/steps/step1_osm_sources.py
+          grep -n 'osm-planet-us-west-2' scgraph/pipelines/steps/step1_osm_sources.py
+      - name: Copy the ways
+        if: steps.earlier.outputs.run_id == ''
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          free -m; df -h .
+          uv sync --extra osm
+          uv run python utils/proof_world_streets.py measure 1-copy-ways -- \
+            python -m scgraph.pipelines.osm_world_streets copy-ways streets
+          mkdir ways
+          mv streets/sources/streets.osm.pbf ways/
+          ls -l ways streets/sources
+      - uses: actions/upload-artifact@v4
+        if: steps.earlier.outputs.run_id == ''
+        with:
+          name: streets-sources
+          path: streets/sources
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: steps.earlier.outputs.run_id == ''
+        with:
+          name: measure-1
+          path: measures
+          retention-days: 7
+      - name: Keep the ways as an artifact
+        id: upload
+        if: steps.earlier.outputs.run_id == ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: streets-ways
+          path: ways
+          compression-level: 0
+          retention-days: 7
+      # A file of a release has less than 2 GiB
+      - name: Keep the ways as a draft release of this repository
+        if: steps.upload.outcome == 'failure'
+        run: |
+          split --bytes=1900M ways/streets.osm.pbf ways/part-
+          gh release create "$WAYS" --draft --title "$WAYS" --notes "Ways for a proof. Not a release." ways/part-*
+
+  region:
+    name: Region ${{ matrix.region }}
+    needs: ways
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.ways.outputs.regions) }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+      - &uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - &install
+        name: Free disk space and install the tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install --yes osmium-tool
+          uv sync --extra osm
+          free -m; df -h .
+      - &sources
+        uses: actions/download-artifact@v4
+        with:
+          name: streets-sources
+          path: streets/sources
+          run-id: ${{ needs.ways.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - &ways-artifact
+        uses: actions/download-artifact@v4
+        if: needs.ways.outputs.is_draft != 'true'
+        with:
+          name: streets-ways
+          path: streets/sources
+          run-id: ${{ needs.ways.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - &ways-draft
+        name: Download the ways from the draft
+        if: needs.ways.outputs.is_draft == 'true'
+        run: |
+          gh release download "$WAYS" --dir parts --pattern 'part-*'
+          for part in parts/part-*; do cat "$part" >> streets/sources/streets.osm.pbf; rm "$part"; done
+      - name: Build the region
+        run: |
+          uv run python utils/proof_world_streets.py measure 2-region-${{ matrix.region }} -- \
+            python -m scgraph.pipelines.osm_world_streets build-region streets ${{ matrix.region }} --regions "$REGIONS"
+          ls -l streets/regions
+      - uses: actions/upload-artifact@v4
+        with:
+          name: region-${{ matrix.region }}
+          path: streets/regions/${{ matrix.region }}.scgraph
+          retention-days: 3
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure-2-${{ matrix.region }}
+          path: measures
+          retention-days: 7
+          overwrite: true
+
+  zones:
+    name: Merge the regions and write the zones
+    needs: [ways, region]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - *checkout
+      - *uv
+      - *install
+      - *sources
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: region-*
+          path: streets/regions
+          merge-multiple: true
+      - name: Merge the regions
+        run: |
+          uv run python utils/proof_world_streets.py measure 3-merge -- \
+            python -m scgraph.pipelines.osm_world_streets merge streets --regions "$REGIONS"
+          mkdir files previous
+          mv streets/world_streets.scgraph files/
+      - name: Write the zones
+        run: |
+          uv run python utils/proof_world_streets.py measure 4-zones -- \
+            python utils/draft_network_release.py files previous release networks-2000.01.01 "$GITHUB_SHA"
+          ls -l files release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zones
+          path: release
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: merged
+          path: files
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure-3
+          path: measures
+          retention-days: 7
+          overwrite: true
+
+  routes:
+    name: Check routes by road
+    needs: zones
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - *checkout
+      - *uv
+      - name: Install scgraph with the C++ extension
+        run: uv sync
+      - uses: actions/download-artifact@v4
+        with:
+          name: zones
+          path: release
+      - name: Check the routes
+        run: |
+          set -o pipefail
+          uv run python utils/proof_world_streets.py measure 5-routes -- \
+            python utils/check_world_streets.py release $BBOX | tee routes.md
+      # Also after a failure, so that one run gives every wrong length
+      - name: Show the routes
+        if: always()
+        run: cat routes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: routes
+          path: routes.md
+          retention-days: 7
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure-5
+          path: measures
+          retention-days: 7
+          overwrite: true
+
+  hubs:
+    name: Compare the hubs near the sides of the boxes with one build
+    needs: [ways, zones]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - *checkout
+      - *uv
+      - *install
+      - *sources
+      - *ways-artifact
+      - *ways-draft
+      - uses: actions/download-artifact@v4
+        with:
+          name: merged
+          path: files
+      - name: Compare the hubs
+        run: |
+          set -o pipefail
+          uv run python utils/proof_world_streets.py hubs streets files/world_streets.scgraph \
+            2> hubs.log | tee hubs.md
+      # `hubs.log` lists each hub with another connector
+      - name: Show the hubs
+        if: always()
+        run: |
+          cat hubs.md >> "$GITHUB_STEP_SUMMARY"
+          cat hubs.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hubs
+          path: |
+            hubs.md
+            hubs.log
+          retention-days: 7
+          overwrite: true
+
+  page:
+    name: Write the page of measures
+    needs: [zones, routes, hubs]
+    if: ${{ !cancelled() && needs.zones.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@v4
+        with:
+          name: zones
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: measure-*
+          path: measures
+          merge-multiple: true
+      - name: Write the page
+        run: |
+          python3 utils/proof_world_streets.py page measures release > page.md
+          cat page.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: page
+          path: page.md
+          retention-days: 7
+          overwrite: true
