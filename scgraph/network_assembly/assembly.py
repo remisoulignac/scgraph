@@ -141,7 +141,7 @@ import logging
 import math
 from array import array
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import reduce
 from itertools import accumulate, chain, compress, repeat
 from operator import add, eq, mul, sub
@@ -175,6 +175,10 @@ from scgraph.network_model.turn_restrictions import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The ids of the border nodes of a region (`scgraph.sources.osm.region_cut`) start here,
+# above every node id of OpenStreetMap (about 2**34)
+FIRST_BORDER_NODE_ID = 2**50
 
 
 def build_csr_from_edges_python(
@@ -1007,13 +1011,31 @@ def _flag_nodes_to_keep(graph, arrays_equal_along_chain):
     The byte is 1 for a node of a junction with several nodes
     (`scgraph.network_model.turn_restrictions`). It is also 1 for a node where a
     route can change its value in one of `arrays_equal_along_chain`, other than
-    the classes (`flag_nodes_where_values_change`).
+    the classes (`flag_nodes_where_values_change`), and for a dead end behind a border
+    node (`FIRST_BORDER_NODE_ID`).
     """
-    flags = bytearray(len(graph["external_node_ids"]))
+    ids, first_edge_ids = (
+        graph["external_node_ids"],
+        graph["node_first_edge_ids"],
+    )
+    ends = graph["edge_destination_node_ids"]
+    flags = bytearray(len(ids))
     for junction in list_junctions_with_several_nodes(
-        graph["external_node_ids"], graph.get("node_mode_ids")
+        ids, graph.get("node_mode_ids")
     ):
         flags[junction.start : junction.stop] = bytes([1]) * len(junction)
+        place = ids[junction.start]
+        if place >= FIRST_BORDER_NODE_ID:
+            first, last = (
+                first_edge_ids[junction.start],
+                first_edge_ids[junction.stop],
+            )
+            for v in ends[first:last]:
+                # Keep a dead end behind a border node: a chain from this place to itself
+                # would remove it
+                next_nodes = ends[first_edge_ids[v] : first_edge_ids[v + 1]]
+                if {ids[w] for w in next_nodes} == {place}:
+                    flags[v] = 1
     # `contract_chains` compares the classes itself
     for name, values in arrays_equal_along_chain.items():
         if name != "edge_class_ids":
@@ -1165,6 +1187,7 @@ def keep_components_of_each_travel_profile(
     edge_travel_profile_access: bytes | array | memoryview,
     travel_profile_count: int,
     min_node_count_of_component: int | None,
+    choose_components_fn: Callable | None = None,
 ) -> tuple[array, bytes, bytes]:
     """Keep the strongly connected components of each travel profile of a graph.
 
@@ -1200,6 +1223,10 @@ def keep_components_of_each_travel_profile(
             or more. A table of one row needs no call: the components of all the
             edges are the components of its travel profile.
         min_node_count_of_component: As in `keep_strongly_connected_components`.
+        choose_components_fn: A function that takes the place of
+            `keep_strongly_connected_components`, for the graph of one region of a
+            larger network. It receives the id of the travel profile. None chooses the
+            components in the graph alone.
 
     Returns:
         `(edge_travel_profile_access, is_node_kept, is_edge_kept)`: a new array
@@ -1217,14 +1244,17 @@ def keep_components_of_each_travel_profile(
     for travel_profile_id in range(travel_profile_count):
         bit = 1 << travel_profile_id
         is_edge_of_profile = flag_edges_open_to(travel_profile_id, access)
-        is_in_component, labels = keep_strongly_connected_components(
-            *build_graph_of_flagged_edges(
-                node_first_edge_ids,
-                edge_destination_node_ids,
-                is_edge_of_profile,
-            ),
-            min_node_count_of_component,
-        )
+        if choose_components_fn is None:
+            is_in_component, labels = keep_strongly_connected_components(
+                *build_graph_of_flagged_edges(
+                    node_first_edge_ids,
+                    edge_destination_node_ids,
+                    is_edge_of_profile,
+                ),
+                min_node_count_of_component,
+            )
+        else:
+            is_in_component, labels = choose_components_fn(travel_profile_id)
         is_in_kept_component, labels = keep_junctions_whole(
             external_node_ids, node_mode_ids, is_in_component, labels
         )
