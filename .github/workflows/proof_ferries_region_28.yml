@@ -1,0 +1,81 @@
+name: Proof of the ferries on one region of world_streets
+
+# A trial, not a part of a network release. It builds the region of Tasmania and Victoria twice, without
+# and with the correction of the ferries, from the ways that the run RUN_ID copied out of the planet.
+on:
+  push:
+    branches:
+      - "proof/ferries-region-28"
+
+permissions:
+  contents: read
+  actions: read # for the ways of the earlier run
+
+env:
+  RUN_ID: "53029740216"
+  WITHOUT: "ab4c3aa1" # the commit before the correction
+  SCGRAPH_REQUIRE_CPP: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  region:
+    name: Region 28, ${{ matrix.ferries }} the correction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        ferries: [without, with]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Take the reader of before the correction
+        if: matrix.ferries == 'without'
+        run: git checkout "$WITHOUT" -- scgraph/sources/osm/reader.py
+      - name: Free disk space and install the tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install --yes osmium-tool
+          uv sync --extra osm
+          grep -c groups_near_ends scgraph/sources/osm/reader.py || true
+          df -h .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{streets-ways,streets-sources}"
+          path: streets/sources
+          merge-multiple: true
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and merge the region
+        run: |
+          uv run python -m scgraph.pipelines.osm_world_streets build-region streets 28 --regions 28
+          uv run python -m scgraph.pipelines.osm_world_streets merge streets --regions 28
+          mkdir files previous
+          mv streets/world_streets.scgraph files/
+      - name: Measure the ends of the ferries
+        run: uv run --with numpy python utils/isolated_ferry_ends.py files/world_streets.scgraph isolated.csv | tee measure.txt
+      - name: Write the zones
+        run: uv run python utils/draft_network_release.py files previous release networks-2000.01.01 "$GITHUB_SHA"
+      - name: Check routes by road
+        run: |
+          set -o pipefail
+          uv run python utils/check_world_streets.py release -44 140 -36 151 | tee routes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: region-28-${{ matrix.ferries }}
+          path: |
+            isolated.csv
+            measure.txt
+            routes.txt
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: region-28-${{ matrix.ferries }}-network
+          path: files/world_streets.scgraph
+          retention-days: 3
