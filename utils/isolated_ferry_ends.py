@@ -87,4 +87,9 @@ def count(rows): return f"{len(rows):,} ferries' ends, {len({r['osm_node'] for r
 beside = [r for r in rows if r["km_to_road"]]
 print("isolated:", count(rows)); print("with a road that leads away within 2 km:", count(beside))
 print("of these, a ferry longer than 4 km:", count([r for r in beside if float(r["ferry_km"]) > 4]), "; open to a car:", count([r for r in beside if float(r["ferry_km"]) > 4 and int(r["access"]) & 1]))
+# With the correction, the ferry of an isolated quay also joins a node near it from which a road leads farther
+partners = {}
+for a, b in trips: partners.setdefault(a, set()).add(b); partners.setdefault(b, set()).add(a)
+joined = {n for n in choice for other in partners[n] if km_between(n, other) > 4 for m in partners[other] - {n} if m not in isolated and km_between(n, m) <= NEAR_KM}
+print(f"of these, joined to the town too: {len(joined)} places")
 print(f"{time.time() - started:.0f} s")
