@@ -6,7 +6,8 @@
     python utils/proof_world_streets.py page MEASURES RELEASE
 
 - `measure` runs a command, and writes its time, its memory and the disk that it needed to
-  `measures/NAME.json`.
+  `measures/NAME.json`. The own memory of a process leaves out the files that it maps: the
+  system can free the memory of a mapped file, so only the own memory must fit in the machine.
 - `hubs` compares the connectors of the hubs near the sides of the boxes with those of one build.
   It builds two windows without a border: around Frankfurt, where the boxes 13, 15, 18 and 19
   meet, and from Marseille to Genoa, where the boxes 12, 13, 17 and 18 meet.
@@ -30,14 +31,30 @@ MARGINS = (0.25, 0.4)  # of latitude and of longitude
 HUBS = ("port", "airport", "rail_terminal")
 
 
+def get_own_memory_mib():
+    """Return the own memory of the process of this machine that has the most of it."""
+    largest = 0
+    for path in Path("/proc").glob("[0-9]*/status"):
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:  # the process has just ended
+            continue
+        for line in lines:
+            if line.startswith("RssAnon:"):
+                largest = max(largest, int(line.split()[1]) / 1024)
+    return largest
+
+
 def measure(name, command):
     free_at_start = lowest = shutil.disk_usage(".").free
+    own_memory = 0
     ends = threading.Event()
 
     def sample():
-        nonlocal lowest
-        while not ends.wait(2):
+        nonlocal lowest, own_memory
+        while not ends.wait(1):
             lowest = min(lowest, shutil.disk_usage(".").free)
+            own_memory = max(own_memory, get_own_memory_mib())
 
     thread = threading.Thread(target=sample)
     thread.start()
@@ -53,6 +70,7 @@ def measure(name, command):
         "name": name,
         "minutes": seconds / 60,
         "peak_mib": peak,
+        "own_memory_mib": own_memory,
         "disk_gb": (free_at_start - lowest) / 1e9,
         "free_gb_at_start": free_at_start / 1e9,
         "exit": code,
@@ -168,12 +186,13 @@ def compare_hubs(folder, merged):
 
 
 def write_page(measures, release):
-    print("| Job | Minutes | Memory of the largest process, MiB | Disk used, GB | Free at the start, GB | Exit |")
-    print("|---|---|---|---|---|---|")
+    print("| Job | Minutes | Memory of the largest process, MiB | Without its mapped files, MiB | Disk used, GB | Free at the start, GB | Exit |")
+    print("|---|---|---|---|---|---|---|")
     for path in sorted(Path(measures).glob("*.json")):
         row = json.loads(path.read_text())
         print(
             f"| {row['name']} | {row['minutes']:.1f} | {row['peak_mib']:,.0f} "
+            f"| {row['own_memory_mib']:,.0f} "
             f"| {row['disk_gb']:.1f} | {row['free_gb_at_start']:.1f} | {row['exit']} |"
         )
     [network] = json.loads(Path(release, "networks.json").read_text())["networks"]
