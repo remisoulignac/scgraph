@@ -1,0 +1,107 @@
+name: Proof of world_streets after the audit
+
+# A trial, not a part of a network release. One job builds region 27 (Australia, Tasmania and New Zealand) with
+# the final rule of the ferries. The other one checks the routes by road, by rail and by sea on the zones of the
+# world of the run ZONES_RUN. This run used the rule of the ferries before the correction.
+on:
+  push:
+    branches:
+      - "proof/streets-after-the-audit"
+
+permissions:
+  contents: read
+  actions: read # for the files of the earlier runs
+
+env:
+  WAYS_RUN: "53029740216"
+  ZONES_RUN: "53063806147"
+  SCGRAPH_REQUIRE_CPP: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  region:
+    name: Region 27 with the final rule of the ferries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Check that the region holds the ends of the route
+        run: |
+          awk -F, '$1=="27" && -42.85>=$2 && 147.3>=$3 && -37.8<$4 && 147.3<$5 {found=1} END {exit !found}' scgraph/pipelines/steps/regions_of_world_streets.csv
+      - name: Install the tools
+        run: |
+          uv sync --extra osm
+          mkdir -p streets/regions streets/sources files previous
+      - name: Free disk space for the ways
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install --yes osmium-tool
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{streets-ways,streets-sources}"
+          path: streets/sources
+          merge-multiple: true
+          run-id: ${{ env.WAYS_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the region
+        run: uv run python -m scgraph.pipelines.osm_world_streets build-region streets 27 --regions 27
+      - name: Merge the region
+        run: |
+          find streets -name "*.scgraph"
+          uv run python -m scgraph.pipelines.osm_world_streets merge streets --regions 27
+          mv streets/world_streets.scgraph files/
+      - name: Measure the ends of the ferries
+        run: uv run --with numpy python utils/isolated_ferry_ends.py files/world_streets.scgraph isolated.csv | tee measure.txt
+      - name: Write the zones
+        run: uv run python utils/draft_network_release.py files previous release networks-2000.01.01 "$GITHUB_SHA"
+      - name: Check routes by road
+        run: |
+          set -o pipefail
+          uv run python utils/check_world_streets.py release -44 140 -36 151 | tee routes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: region-27-final
+          path: |
+            isolated.csv
+            measure.txt
+            routes.txt
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: region-27-final-network
+          path: files/world_streets.scgraph
+          retention-days: 3
+
+  routes:
+    name: Routes by road, by rail and by sea on the zones of the world
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - uses: actions/download-artifact@v4
+        with:
+          name: zones
+          path: release
+          run-id: ${{ env.ZONES_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: ls -lR release
+      - name: Check the routes
+        run: |
+          set -o pipefail
+          /usr/bin/time -v uv run python utils/check_world_streets.py release | tee routes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: routes-in-three-modes
+          path: routes.txt
+          retention-days: 7
