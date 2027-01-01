@@ -1,4 +1,4 @@
-name: Build the reference networks
+name: Rehearsal of a network release
 
 # A network release publishes network files as assets of a GitHub release.
 #
@@ -16,8 +16,8 @@ name: Build the reference networks
 # maintainer to build them, and the tag names the network release.
 on:
   push:
-    tags:
-      - "networks-*"
+    branches:
+      - "proof/network-release"
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ concurrency:
 env:
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GH_REPO: ${{ github.repository }}
-  TAG: ${{ github.ref_name }}
+  TAG: "networks-2027.01.01-dev.1"
   # jq filter: the tag of the last published network release, or nothing
   PREVIOUS_TAG_FILTER: >-
     [.[] | select(.tagName | startswith("networks-")) | select(.isDraft | not)]
@@ -264,7 +264,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
-      contents: write
+      contents: read
     env:
       SCGRAPH_REQUIRE_CPP: "1"
     steps:
@@ -289,10 +289,6 @@ jobs:
           name: streets-release
           path: files/world_streets
       # A run that is started again replaces its own draft
-      - name: Delete the draft of an earlier run
-        run: |
-          is_draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)
-          if [ "$is_draft" = "true" ]; then gh release delete "$TAG" --yes; fi
       - name: Download the index of the previous network release
         run: |
           mkdir previous
@@ -303,9 +299,9 @@ jobs:
         run: |
           uv run python utils/draft_network_release.py files previous release "$TAG" "$GITHUB_SHA"
           cat release/notes.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Create the draft
-        run: |
-          case "$TAG" in *-dev.*) kind=--prerelease ;; *) kind= ;; esac
-          gh release create "$TAG" --verify-tag --draft --latest=false $kind \
-            --title "$TAG" --notes-file release/notes.md \
-            release/*.scgraph.gz release/*.zones* release/networks.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-of-the-release
+          path: release
+          compression-level: 0
+          retention-days: 7
