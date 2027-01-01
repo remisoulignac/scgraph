@@ -14,6 +14,7 @@
 - `page` writes the measures and the counts of the network as a page in Markdown.
 """
 
+import itertools
 import json
 import math
 import resource
@@ -129,9 +130,26 @@ def build_window(folder, window):
     from scgraph.pipelines import osm_region_multimodal, osm_world_multimodal
     from scgraph.pipelines import osm_world_streets as streets
     from scgraph.pipelines.network_builder import write_network
+    from scgraph.pipelines.steps import step1_hub_tables
 
     files, sources = streets._get_sources(folder)
     south, west, north, east = window
+    # A build leaves out an airport without a flight to another airport of its network. The
+    # merged network has the flights of the world. So in this build, each airport of the
+    # window with a flight in the world has a flight to each other one
+    flying = set().union(*step1_hub_tables.read_flights(files["flights"]))
+    airports = [
+        hub.id
+        for hub in step1_hub_tables.read_airports(files["airports"])
+        if hub.id in flying
+        and south <= hub.point[0] <= north
+        and west <= hub.point[1] <= east
+    ]
+    files["flights"] = str(folder / "window_flights.csv")
+    Path(files["flights"]).write_text(
+        "airport_a,airport_b\n"
+        + "".join(f"{a},{b}\n" for a, b in itertools.combinations(airports, 2))
+    )
     files["osm"] = str(folder / "window.osm.pbf")
     subprocess.run(
         ["osmium", "extract", "--overwrite", "--strategy=complete_ways"]
