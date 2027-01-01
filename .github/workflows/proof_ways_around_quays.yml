@@ -1,0 +1,52 @@
+name: Copy the ways around the isolated quays
+
+# A source of data for a study, not a part of a network release. It reads the planet file once
+# and keeps the roads, the railways and the ferries within 3 km of the quays of
+# `utils/isolated_quays.csv`, with every class of road.
+on:
+  push:
+    branches:
+      - "proof/ways-around-quays"
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    name: Copy the ways around the quays
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install osmium-tool
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes osmium-tool
+          osmium --version | head -1
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Write the areas
+        run: uv run --no-project --with shapely python utils/write_areas_around_quays.py utils/isolated_quays.csv areas.geojson
+      - name: Keep what is in the areas
+        run: |
+          set -o pipefail
+          time aws s3 cp --no-sign-request --region us-west-2 \
+            s3://osm-planet-us-west-2/planet/pbf/2026/planet-261228.osm.pbf - \
+            | osmium extract --strategy=simple --input-format=pbf --polygon=areas.geojson --output=areas.osm.pbf -
+          ls -l areas.osm.pbf
+      - name: Keep the ways
+        run: |
+          osmium tags-filter areas.osm.pbf w/highway w/railway=rail w/route=ferry,shuttle_train \
+            r/type=restriction --output=quays.osm.pbf
+          ls -l quays.osm.pbf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quays
+          path: quays.osm.pbf
+          compression-level: 0
+          retention-days: 7
