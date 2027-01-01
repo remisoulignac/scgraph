@@ -1,0 +1,46 @@
+name: Measure the ferries that arrive on an isolated road
+
+# A measure for a trial build of `world_streets`, not a part of a network release. It reads the
+# merged network of the run RUN_ID, which GitHub keeps for one day.
+on:
+  push:
+    branches:
+      - "proof/ferry-ends"
+
+permissions:
+  contents: read
+  actions: read # for the artifact of the earlier run
+
+env:
+  RUN_ID: "53063806147"
+
+jobs:
+  measure:
+    name: Measure the ends of the ferries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/download-artifact@v4
+        with:
+          name: merged
+          path: files
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Measure
+        run: |
+          PYTHONPATH=$PWD uv run --no-project --with numpy --with geokdtree --with requests \
+            python utils/isolated_ferry_ends.py files/world_streets.scgraph isolated.csv | tee measure.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ferry-ends
+          path: |
+            isolated.csv
+            measure.txt
+          retention-days: 7
